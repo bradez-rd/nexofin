@@ -1,4 +1,4 @@
-package do.edu.itla.nexofin.nexofin
+package edu.itla.nexofin.app
 
 import io.flutter.embedding.android.FlutterActivity
 

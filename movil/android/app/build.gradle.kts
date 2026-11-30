@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "do.edu.itla.nexofin.nexofin"
+    namespace = "edu.itla.nexofin.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
