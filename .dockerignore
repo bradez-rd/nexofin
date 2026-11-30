@@ -1,0 +1,18 @@
+# Ignorar directorios que no pertenecen al build del backend
+.git
+.github
+docs
+movil
+README.md
+docker-compose.yml
+package.json
+.env
+**/.env
+**/.env.*
+!app/.env.example
+app/node_modules
+app/dist
+app/tests
+app/coverage
+npm-debug.log*
+
