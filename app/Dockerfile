@@ -6,12 +6,17 @@ WORKDIR /app
 COPY package*.json ./
 COPY tsconfig.json ./
 
-RUN npm ci
+RUN NODE_OPTIONS="--dns-result-order=ipv4first" \
+    npm_config_maxsockets=4 \
+    npm_config_fetch_retries=5 \
+    npm_config_fetch_retry_mintimeout=2000 \
+    npm_config_fetch_retry_maxtimeout=30000 \
+    npm ci --no-audit --no-fund
 
 COPY src/ ./src/
 COPY db/ ./db/
 
-RUN npm run build
+RUN npm run build && npm prune --omit=dev && npm cache clean --force
 
 # Imagen de producción liviana
 FROM node:22-alpine AS runner
@@ -22,8 +27,7 @@ ENV NODE_ENV=production
 ENV PORT=4100
 
 COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --from=builder --chown=node:node /app/db ./db
 
