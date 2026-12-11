@@ -105,7 +105,11 @@ class ApiService {
     throw ApiException(errorMessage, response.statusCode, errorBody);
   }
 
-  Future<dynamic> get(String path, {Map<String, dynamic>? queryParams}) async {
+  Future<dynamic> get(
+    String path, {
+    Map<String, dynamic>? queryParams,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     Uri uri;
     final normalizedPath = path.startsWith('/') ? path : '/$path';
     final fullUrl = '$_baseUrl$normalizedPath';
@@ -122,7 +126,7 @@ class ApiService {
     try {
       final response = await _client
           .get(uri, headers: _buildHeaders())
-          .timeout(const Duration(seconds: 15));
+          .timeout(timeout);
       return _processResponse(response);
     } catch (e) {
       if (e is ApiException) rethrow;
@@ -148,7 +152,11 @@ class ApiService {
     }
   }
 
-  Future<dynamic> post(String path, dynamic data) async {
+  Future<dynamic> post(
+    String path,
+    dynamic data, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
     final normalizedPath = path.startsWith('/') ? path : '/$path';
     final uri = Uri.parse('$_baseUrl$normalizedPath');
 
@@ -159,7 +167,7 @@ class ApiService {
             headers: _buildHeaders(),
             body: jsonEncode(data),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(timeout);
       return _processResponse(response);
     } catch (e) {
       if (e is ApiException) rethrow;

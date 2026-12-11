@@ -11,6 +11,8 @@ import { SnapshotService } from '../simulation/SnapshotService.js';
 import { AuditService } from '../audit/AuditService.js';
 import { TransactionFilter } from '../../domain/repositories/index.js';
 import { env } from '../../config/env.js';
+import { ForbiddenError } from '../../domain/errors/DomainError.js';
+import { ChatGptReaApi, createChatGptReaClient, extractJsonObject } from '../../infrastructure/ai/ChatGptReaClient.js';
 
 const r2 = (n: number) => FinancialCalculator.roundMoney(n);
 
@@ -24,8 +26,102 @@ export interface ExportFile {
 export class DashboardService {
   constructor(
     private readonly snapshots = new SnapshotService(),
-    private readonly transactions = new PostgresTransactionRepository()
+    private readonly transactions = new PostgresTransactionRepository(),
+    private readonly aiClient: ChatGptReaApi | null = createChatGptReaClient()
   ) {}
+
+  /** Genera diagnóstico ejecutivo y recomendaciones con IA basadas en las cifras exactas del mes. */
+  public async insights(userId: string, mes?: string) {
+    const u = await db.query<any>(`SELECT consentimiento_ia_en FROM usuario WHERE id = $1`, [userId]);
+    if (!u.rows[0]?.consentimiento_ia_en) {
+      throw new ForbiddenError('Para generar análisis con IA debes aceptar el consentimiento (PUT /auth/consent-ai)');
+    }
+
+    const hoy = DateRules.todayIn(env.TIMEZONE);
+    const targetMonth = mes && /^\d{4}-(0[1-9]|1[0-2])$/.test(mes) ? mes : hoy.slice(0, 7);
+    const start = `${targetMonth}-01`;
+    const end = targetMonth === hoy.slice(0, 7) ? hoy : DateUtils.monthEnd(start);
+
+    const [summary, position, spending, trend] = await Promise.all([
+      this.summary(userId, start, end),
+      this.position(userId),
+      this.spendingDistribution(userId, targetMonth),
+      this.trend(userId, 6),
+    ]);
+
+    const fallback = () => {
+      const alertas: string[] = [];
+      const recomendaciones: string[] = [];
+      if (summary.saldo_neto < 0) {
+        alertas.push(`Tus gastos del periodo (RD$ ${summary.gastos.toFixed(2)}) superan tus ingresos (RD$ ${summary.ingresos.toFixed(2)}).`);
+        recomendaciones.push('Revisa tus categorías principales de gasto y ajusta el ritmo antes de cierre de mes.');
+      }
+      if (position.saldo_libre_proyectado < 0) {
+        alertas.push(`Tu saldo libre proyectado al cierre del mes es negativo (RD$ ${position.saldo_libre_proyectado.toFixed(2)}).`);
+      }
+      if (position.deuda_total > 0) {
+        recomendaciones.push('Prioriza abonos a tus deudas activas para reducir carga financiera.');
+      }
+      if (spending.categorias.length > 0) {
+        const top = spending.categorias[0];
+        recomendaciones.push(`Tu mayor categoría de gasto es ${top.nombre} (${top.porcentaje}% del total).`);
+      }
+      return {
+        mes: targetMonth,
+        resumen_ejecutivo:
+          summary.ingresos === 0 && summary.gastos === 0
+            ? 'Aún no registras ingresos ni gastos en este periodo.'
+            : `En ${targetMonth} registras ingresos por RD$ ${summary.ingresos.toFixed(2)}, gastos por RD$ ${summary.gastos.toFixed(2)} y saldo neto de RD$ ${summary.saldo_neto.toFixed(2)}.`,
+        alertas,
+        recomendaciones,
+        motor: 'reglas' as const,
+        cifras: { summary, position, top_categorias: spending.categorias.slice(0, 5), trend: trend.meses },
+      };
+    };
+
+    if (!this.aiClient) return fallback();
+
+    try {
+      const payload = {
+        mes: targetMonth,
+        resumen_periodo: summary,
+        posicion_financiera: {
+          saldo_disponible: position.saldo_disponible,
+          deuda_total: position.deuda_total,
+          saldo_libre_proyectado: position.saldo_libre_proyectado,
+        },
+        distribucion_gastos: spending.categorias.slice(0, 6),
+        tendencia_6_meses: trend.meses,
+      };
+      const res = await this.aiClient.chatCompletion(
+        [
+          {
+            role: 'system',
+            content:
+              'Eres un analista financiero personal en RD$. Con base EXCLUSIVA en las cifras JSON entregadas, responde en español con JSON válido: {"resumen_ejecutivo":"2-3 oraciones","alertas":["..."],"recomendaciones":["..."]}. Nunca inventes cifras.',
+          },
+          { role: 'user', content: JSON.stringify(payload) },
+        ],
+        { jsonMode: true, temperature: 0.2 }
+      );
+      const parsed = extractJsonObject<{
+        resumen_ejecutivo?: string;
+        alertas?: string[];
+        recomendaciones?: string[];
+      }>(res.text);
+      if (!parsed?.resumen_ejecutivo) return fallback();
+      return {
+        mes: targetMonth,
+        resumen_ejecutivo: parsed.resumen_ejecutivo.trim(),
+        alertas: Array.isArray(parsed.alertas) ? parsed.alertas.map(String).slice(0, 5) : [],
+        recomendaciones: Array.isArray(parsed.recomendaciones) ? parsed.recomendaciones.map(String).slice(0, 5) : [],
+        motor: 'chatgpt_rea' as const,
+        cifras: { summary, position, top_categorias: spending.categorias.slice(0, 5), trend: trend.meses },
+      };
+    } catch {
+      return fallback();
+    }
+  }
 
   private assertRange(desde: string, hasta: string): void {
     if (!DateRules.isRealDate(desde) || !DateRules.isRealDate(hasta)) throw new ValidationError('Las fechas del periodo no son válidas');

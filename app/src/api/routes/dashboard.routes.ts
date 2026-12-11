@@ -36,6 +36,10 @@ router.get(
   handler(async (req, res) => ok(res, await dashboard.trend(req.user!.id, parseInt(String(req.query.meses ?? '6'), 10) || 6)))
 );
 router.get(
+  '/insights',
+  handler(async (req, res) => ok(res, await dashboard.insights(req.user!.id, q(req.query.mes))))
+);
+router.get(
   '/export',
   handler(async (req, res) => {
     const formato = (q(req.query.formato) ?? 'csv') as 'csv' | 'xlsx' | 'pdf';

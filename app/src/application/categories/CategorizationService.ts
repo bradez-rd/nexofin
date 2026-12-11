@@ -7,6 +7,7 @@ import {
 } from '../../domain/services/CategorizationEngine.js';
 import { NotFoundError, ValidationError, ConflictError } from '../../domain/errors/DomainError.js';
 import { DateUtils } from '../../domain/services/DateUtils.js';
+import { ChatGptReaApi, createChatGptReaClient, extractJsonObject } from '../../infrastructure/ai/ChatGptReaClient.js';
 
 export interface RuleRow {
   id: string;
@@ -27,8 +28,17 @@ export interface ReviewItem {
   confianza: number | null;
 }
 
+export interface PreloadedCategorizationContext {
+  rules: CategoryRule[];
+  corrections: PastCorrection[];
+  categories: { id: string; nombre: string; tipo: 'ingreso' | 'gasto' }[];
+  hasAiConsent: boolean;
+}
+
 /** Categorización automática y gestión de reglas y categorías (RF-CAT-01 a 06). */
 export class CategorizationService {
+  constructor(private readonly aiClient: ChatGptReaApi | null = createChatGptReaClient()) {}
+
   private async rules(userId: string): Promise<CategoryRule[]> {
     const res = await db.query<any>(
       `SELECT texto_contiene, categoria_id, prioridad FROM regla_categorizacion
@@ -51,14 +61,72 @@ export class CategorizationService {
     }));
   }
 
-  /** Clasifica una descripción nueva según reglas, correcciones previas y palabras clave. */
+  /** Precarga reglas, correcciones, categorías activas y consentimiento para evitar consultas N+1. */
+  public async preload(userId: string): Promise<PreloadedCategorizationContext> {
+    const [rules, corrections, catsRes, userRes] = await Promise.all([
+      this.rules(userId),
+      this.corrections(userId),
+      db.query<any>(
+        `SELECT id, nombre, tipo FROM categoria WHERE (usuario_id = $1 OR usuario_id IS NULL) AND archivada = FALSE`,
+        [userId]
+      ),
+      db.query<any>(`SELECT consentimiento_ia_en FROM usuario WHERE id = $1`, [userId]),
+    ]);
+    return {
+      rules,
+      corrections,
+      categories: catsRes.rows.map((c) => ({ id: c.id, nombre: c.nombre, tipo: c.tipo })),
+      hasAiConsent: Boolean(userRes.rows[0]?.consentimiento_ia_en),
+    };
+  }
+
+  /** Clasifica una descripción nueva según reglas, correcciones previas, palabras clave y respaldo semántico IA. */
   public async classify(
     userId: string,
     descripcion: string | null | undefined,
-    tipo: 'ingreso' | 'gasto'
+    tipo: 'ingreso' | 'gasto',
+    ctx?: PreloadedCategorizationContext
   ): Promise<Classification> {
-    const [rules, corrections] = await Promise.all([this.rules(userId), this.corrections(userId)]);
-    return CategorizationEngine.classify(descripcion, tipo, rules, corrections);
+    const context = ctx ?? (await this.preload(userId));
+    const deterministic = CategorizationEngine.classify(descripcion, tipo, context.rules, context.corrections);
+    if (deterministic.origen !== 'ninguna' || !context.hasAiConsent || !this.aiClient || !descripcion?.trim()) {
+      return deterministic;
+    }
+
+    const candidates = context.categories.filter((c) => c.tipo === tipo);
+    if (candidates.length === 0) return deterministic;
+
+    try {
+      const list = candidates.map((c) => `${c.id}: ${c.nombre}`).join('\n');
+      const res = await this.aiClient.chatCompletion(
+        [
+          {
+            role: 'system',
+            content:
+              'Clasifica movimientos financieros personales en una sola categoría de la lista. Responde solo JSON válido: {"categoria_id":"UUID o null","confianza":0.0-1.0}.',
+          },
+          {
+            role: 'user',
+            content: `Tipo: ${tipo}\nDescripción: "${descripcion.trim()}"\nCategorías válidas:\n${list}`,
+          },
+        ],
+        { jsonMode: true, temperature: 0.1, timeoutMs: 12_000 }
+      );
+      const parsed = extractJsonObject<{ categoria_id?: string | null; confianza?: number }>(res.text);
+      const matched = parsed?.categoria_id ? candidates.find((c) => c.id === parsed.categoria_id) : undefined;
+      if (matched) {
+        const conf = Math.min(0.75, Math.max(0.5, Number(parsed?.confianza ?? 0.7)));
+        return {
+          categoria_id: matched.id,
+          confianza: Math.round(conf * 1000) / 1000,
+          origen: 'palabra_clave',
+          estado: 'pendiente_revision',
+        };
+      }
+    } catch {
+      // Si la IA no está disponible o tarda demasiado, se mantiene el resultado determinístico
+    }
+    return deterministic;
   }
 
   // ---- Reglas (RF-CAT-02) --------------------------------------------------------------------
@@ -147,9 +215,9 @@ export class CategorizationService {
       [userId]
     );
     let changed = 0;
-    const [rules, corrections] = await Promise.all([this.rules(userId), this.corrections(userId)]);
+    const ctx = await this.preload(userId);
     for (const t of pending.rows) {
-      const c = CategorizationEngine.classify(t.descripcion, t.tipo, rules, corrections);
+      const c = CategorizationEngine.classify(t.descripcion, t.tipo, ctx.rules, ctx.corrections);
       if (c.estado === 'categorizada') {
         await db.query(
           `UPDATE transaccion SET categoria_id = $1, estado_categoria = 'categorizada', confianza = $2 WHERE id = $3`,

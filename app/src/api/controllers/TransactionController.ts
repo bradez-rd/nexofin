@@ -10,8 +10,10 @@ export class TransactionController {
       const transaction = await this.transactionService.createTransaction(userId, req.body);
       res.status(201).json({
         success: true,
-        message: 'Transacción registrada exitosamente',
-        data: { transaction },
+        message: transaction.advertencia_duplicado
+          ? 'Transacción registrada (advertencia: movimiento muy similar ya existente)'
+          : 'Transacción registrada exitosamente',
+        data: { transaction, advertencia_duplicado: Boolean(transaction.advertencia_duplicado) },
       });
     } catch (err) {
       next(err);

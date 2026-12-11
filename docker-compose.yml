@@ -41,6 +41,13 @@ services:
       DEFAULT_CURRENCY: DOP
       TIMEZONE: America/Santo_Domingo
       CORS_ORIGIN: "*"
+      LLM_PROVIDER: ${LLM_PROVIDER:-auto}
+      CHATGPT_REA_URL: ${CHATGPT_REA_URL:-https://chatgpt.bradezrd.com}
+      CHATGPT_REA_TOKEN: ${CHATGPT_REA_TOKEN:-}
+      CHATGPT_REA_PASSWORD: ${CHATGPT_REA_PASSWORD:-}
+      CHATGPT_REA_BACKEND: ${CHATGPT_REA_BACKEND:-chatgpt}
+      CHATGPT_REA_MODEL: ${CHATGPT_REA_MODEL:-gpt-5.6-sol}
+      CHATGPT_REA_VOICE: ${CHATGPT_REA_VOICE:-es-ES-AlvaroNeural}
     ports:
       - "3000:3000"
     depends_on:

@@ -6,11 +6,14 @@ import { errorHandler } from './api/middlewares/error.middleware.js';
 import { NotFoundError } from './domain/errors/DomainError.js';
 
 export const app = express();
+app.set('trust proxy', 1);
 
 // Middlewares globales de seguridad y formato
 app.use(cors({ origin: env.CORS_ORIGIN }));
-// La importación recibe archivos en base64: se amplía el límite solo en esa ruta
+// Importación, escaneo de recibos y audio viajan en base64 dentro del JSON: se amplía el límite en esas rutas
 app.use('/api/v1/imports', express.json({ limit: '9mb' }));
+app.use('/api/v1/transactions/scan-receipt', express.json({ limit: '9mb' }));
+app.use('/api/v1/assistant', express.json({ limit: '9mb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

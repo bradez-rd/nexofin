@@ -111,6 +111,14 @@ class DatabaseManager {
     try {
       if (schemaSql) {
         await pool.query(schemaSql);
+        if (!this.isFallbackMemory) {
+          await pool
+            .query(
+              `ALTER TABLE importacion DROP CONSTRAINT IF EXISTS importacion_tipo_archivo_check;
+               ALTER TABLE importacion ADD CONSTRAINT importacion_tipo_archivo_check CHECK (tipo_archivo IN ('csv','xls','xlsx','pdf','image'));`
+            )
+            .catch(() => {});
+        }
         console.log('[Database] Esquema relacional (24 tablas y vistas) aplicado.');
       }
       if (seedsSql) {

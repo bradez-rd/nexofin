@@ -18,6 +18,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
   final _api = ModulesApi();
   final _key = GlobalKey<AsyncViewState<Json>>();
   late DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
+  Json? _insights;
+  bool _loadingInsights = false;
+  String? _insightsError;
 
   String get _mes => '${_month.year}-${_month.month.toString().padLeft(2, '0')}';
   String get _desde => '$_mes-01';
@@ -29,8 +32,36 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   void _shift(int d) {
-    setState(() => _month = DateTime(_month.year, _month.month + d));
+    setState(() {
+      _month = DateTime(_month.year, _month.month + d);
+      _insights = null;
+      _insightsError = null;
+    });
     _key.currentState?.reload();
+  }
+
+  Future<void> _loadInsights() async {
+    setState(() {
+      _loadingInsights = true;
+      _insightsError = null;
+    });
+    try {
+      final res = await _api.insights(mes: _mes);
+      if (mounted) setState(() => _insights = res);
+    } catch (e) {
+      final msg = errText(e);
+      if (msg.contains('consentimiento') && mounted) {
+        await _api.setAiConsent(true);
+        if (mounted) {
+          final res = await _api.insights(mes: _mes);
+          if (mounted) setState(() => _insights = res);
+        }
+      } else if (mounted) {
+        setState(() => _insightsError = msg);
+      }
+    } finally {
+      if (mounted) setState(() => _loadingInsights = false);
+    }
   }
 
   Future<void> _export(String formato) async {
@@ -160,6 +191,33 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     const SizedBox(width: 4),
                     Text('Gastos', style: TextStyle(fontSize: 12, color: context.nx.muted)),
                   ]),
+                ]),
+              ),
+              const SizedBox(height: 12),
+              NxCard(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    Icon(Icons.auto_awesome, size: 18, color: context.nx.accent),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text('Diagnóstico inteligente (IA)', style: TextStyle(fontWeight: FontWeight.w800, color: context.nx.text))),
+                    TextButton(
+                      onPressed: _loadingInsights ? null : _loadInsights,
+                      child: Text(_insights == null ? 'Analizar mes' : 'Actualizar'),
+                    ),
+                  ]),
+                  if (_loadingInsights)
+                    const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+                  else if (_insightsError != null)
+                    Text(_insightsError!, style: TextStyle(color: context.nx.negative, fontSize: 13))
+                  else if (_insights != null) ...[
+                    const SizedBox(height: 6),
+                    Text(_insights!['resumen_ejecutivo'] as String? ?? '', style: TextStyle(color: context.nx.text, height: 1.35)),
+                    for (final a in (_insights!['alertas'] as List? ?? const []))
+                      Padding(padding: const EdgeInsets.only(top: 6), child: Text('⚠️ $a', style: TextStyle(color: context.nx.warning, fontSize: 13))),
+                    for (final rec in (_insights!['recomendaciones'] as List? ?? const []))
+                      Padding(padding: const EdgeInsets.only(top: 6), child: Text('• $rec', style: TextStyle(color: context.nx.muted, fontSize: 13))),
+                  ] else
+                    Text('Obtén un resumen ejecutivo, alertas y recomendaciones basadas en tus cifras reales de $_mes.', style: TextStyle(color: context.nx.muted, fontSize: 13)),
                 ]),
               ),
             ],

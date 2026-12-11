@@ -86,13 +86,18 @@ class _LoginScreenState extends State<LoginScreen> {
               controller: urlController,
               decoration: const InputDecoration(
                 labelText: 'URL de la API REST',
-                hintText: 'http://10.0.2.2:3000/api/v1',
+                hintText: 'https://nexofinai.bradezrd.com/api/v1',
               ),
             ),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
+              runSpacing: 8,
               children: [
+                ActionChip(
+                  label: const Text('Producción', style: TextStyle(fontSize: 12)),
+                  onPressed: () => urlController.text = 'https://nexofinai.bradezrd.com/api/v1',
+                ),
                 ActionChip(
                   label: const Text('Emulador Android', style: TextStyle(fontSize: 12)),
                   onPressed: () => urlController.text = 'http://10.0.2.2:3000/api/v1',

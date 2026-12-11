@@ -27,7 +27,7 @@ class _ImportScreenState extends State<ImportScreen> {
       title: 'Importar estado de cuenta',
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, set) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Acepta archivos CSV, XLSX o PDF de hasta 5 MB. Podrás revisar cada movimiento antes de guardarlo.', style: TextStyle(color: ctx.nx.muted)),
+          Text('Acepta archivos CSV, XLSX, PDF o capturas (PNG/JPG/WEBP) de hasta 5 MB. Podrás revisar cada movimiento antes de guardarlo.', style: TextStyle(color: ctx.nx.muted)),
           const SizedBox(height: 12),
           AccountPicker(value: cuenta, label: 'Cuenta destino', includeCards: true, onChanged: (v) => set(() => cuenta = v)),
           const SizedBox(height: 16),
@@ -43,7 +43,7 @@ class _ImportScreenState extends State<ImportScreen> {
       ),
     );
     if (picked == null) return;
-    final files = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ['csv', 'xlsx', 'pdf']);
+    final files = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ['csv', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp']);
     if (files.isEmpty) return;
     final f = files.first;
     final bytes = await f.readAsBytes();
@@ -66,38 +66,64 @@ class _ImportScreenState extends State<ImportScreen> {
     }
   }
 
-  /// La API no reconoció las columnas: el usuario indica cuál es la fecha, la descripción y el monto.
+  /// La API no reconoció las columnas: el usuario indica fecha, descripción y monto único o débito/crédito.
   Future<Json?> _askMapping(ApiException e) async {
     final cols = ((e.details?['columnas'] as List?) ?? const []).map((c) => '$c').toList();
     if (cols.isEmpty) {
       toast(context, e.message, error: true);
       return null;
     }
-    int? fecha, desc, monto;
+    int? fecha, desc, monto, debito, credito, tipo;
+    bool splitAmounts = false;
     return showNxSheet<Json>(
       context,
       title: 'Indica las columnas',
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, set) {
-          Widget picker(String label, int? value, ValueChanged<int?> onChanged) => Padding(
+          Widget picker(String label, int? value, ValueChanged<int?> onChanged, {bool optional = false}) => Padding(
                 padding: const EdgeInsets.only(bottom: 10),
-                child: DropdownButtonFormField<int>(
+                child: DropdownButtonFormField<int?>(
                   initialValue: value,
                   decoration: InputDecoration(labelText: label),
-                  items: [for (var i = 0; i < cols.length; i++) DropdownMenuItem(value: i, child: Text(cols[i].isEmpty ? 'Columna ${i + 1}' : cols[i]))],
+                  items: [
+                    if (optional) const DropdownMenuItem<int?>(value: null, child: Text('Ninguna')),
+                    for (var i = 0; i < cols.length; i++) DropdownMenuItem<int?>(value: i, child: Text(cols[i].isEmpty ? 'Columna ${i + 1}' : cols[i])),
+                  ],
                   onChanged: (v) => set(() => onChanged(v)),
                 ),
               );
+          final validAmount = splitAmounts ? (debito != null || credito != null) : monto != null;
           return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('No reconocimos las columnas del archivo. Elige cuál corresponde a cada dato; lo recordaremos para el mismo formato.', style: TextStyle(color: ctx.nx.muted)),
             const SizedBox(height: 12),
             picker('Fecha', fecha, (v) => fecha = v),
             picker('Descripción', desc, (v) => desc = v),
-            picker('Monto (negativo = salida)', monto, (v) => monto = v),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Débito y Crédito en columnas separadas'),
+              value: splitAmounts,
+              onChanged: (v) => set(() => splitAmounts = v),
+            ),
+            if (!splitAmounts) ...[
+              picker('Monto (negativo = salida)', monto, (v) => monto = v),
+              picker('Columna Tipo (DB/CR, opcional)', tipo, (v) => tipo = v, optional: true),
+            ] else ...[
+              picker('Débito / Retiro (opcional si hay crédito)', debito, (v) => debito = v, optional: true),
+              picker('Crédito / Depósito (opcional si hay débito)', credito, (v) => credito = v, optional: true),
+            ],
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
-                onPressed: fecha == null || desc == null || monto == null ? null : () => Navigator.pop(ctx, {'fecha': fecha, 'descripcion': desc, 'monto': monto}),
+                onPressed: fecha == null || desc == null || !validAmount
+                    ? null
+                    : () => Navigator.pop(ctx, {
+                          'fecha': fecha,
+                          'descripcion': desc,
+                          if (!splitAmounts) 'monto': monto,
+                          if (!splitAmounts && tipo != null) 'tipo': tipo,
+                          if (splitAmounts && debito != null) 'debito': debito,
+                          if (splitAmounts && credito != null) 'credito': credito,
+                        }),
                 child: const Text('Reintentar con este mapeo'),
               ),
             ),

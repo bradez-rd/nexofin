@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS importacion (
     usuario_id UUID NOT NULL REFERENCES usuario(id) ON DELETE CASCADE,
     cuenta_id UUID NOT NULL REFERENCES cuenta(id),
     nombre_archivo VARCHAR(255) NOT NULL,
-    tipo_archivo VARCHAR(10) NOT NULL CHECK (tipo_archivo IN ('csv','xls','xlsx','pdf')),
+    tipo_archivo VARCHAR(10) NOT NULL CHECK (tipo_archivo IN ('csv','xls','xlsx','pdf','image')),
     estado VARCHAR(20) NOT NULL DEFAULT 'en_cola' CHECK (estado IN ('en_cola','procesando','lista_revision','fallida','confirmada','cancelada','revertida')),
     motivo_fallo VARCHAR(300),
     mapeo_columnas JSONB,

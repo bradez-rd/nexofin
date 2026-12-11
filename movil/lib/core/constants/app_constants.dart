@@ -1,28 +1,20 @@
-import 'dart:io' show Platform;
-import 'package:flutter/foundation.dart' show kIsWeb;
-
 class AppConstants {
   static const String appName = 'NexoFin AI';
   static const String appTagline = 'Gestión Financiera Inteligente y Determinística';
-  
+  static const String configuredBaseUrl = String.fromEnvironment('NEXOFIN_API_BASE_URL');
+
   // Storage keys
   static const String tokenKey = 'nexofin_auth_token';
   static const String userKey = 'nexofin_user_data';
   static const String baseUrlKey = 'nexofin_custom_base_url';
 
-  // Default server URLs
-  // On Android emulator, 10.0.2.2 maps to host localhost:3000
-  // On Windows/Web, localhost:3000
+  // Default server URL (producción)
+  // Se puede sobreescribir con --dart-define=NEXOFIN_API_BASE_URL=... o desde el engranaje en Login.
+  static const String productionBaseUrl = 'https://nexofinai.bradezrd.com/api/v1';
+
   static String get defaultBaseUrl {
-    if (kIsWeb) {
-      return 'http://localhost:3000/api/v1';
-    }
-    try {
-      if (Platform.isAndroid) {
-        return 'http://10.0.2.2:3000/api/v1';
-      }
-    } catch (_) {}
-    return 'http://localhost:3000/api/v1';
+    if (configuredBaseUrl.isNotEmpty) return configuredBaseUrl;
+    return productionBaseUrl;
   }
 
   // Currency

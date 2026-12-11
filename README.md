@@ -62,7 +62,7 @@ nexofin/
     ├── package.json                # Dependencias y scripts de backend
     ├── tsconfig.json               # Configuración de compilación TypeScript
     ├── jest.config.js              # Configuración de suite de pruebas Jest
-    ├── .env.example                # Plantilla de variables de entorno
+    ├── .env                        # Variables de entorno del servidor (local)
     ├── db/
     │   ├── schema.sql              # Esquema DDL con 24 tablas, vistas e índices
     │   └── seeds.sql               # Categorías del sistema por defecto
@@ -175,10 +175,7 @@ El sistema cuenta con un esquema de **24 tablas relacionales**, restricciones de
    ```
 
 3. **Configurar variables de entorno:**
-   ```bash
-   cp .env.example .env
-   ```
-   *(El archivo `.env` por defecto viene preconfigurado con fallback automático para correr al instante).*
+   Ajusta `app/.env` según tu base de datos y entorno. *(Por defecto apunta a `https://chatgpt.bradezrd.com` para la capa de IA y usa fallback automático si no hay PostgreSQL local).*
 
 4. **Ejecutar las pruebas unitarias e integración:**
    ```bash
@@ -225,28 +222,23 @@ flutter run            # en un emulador Android la URL por defecto es http://10.
 La URL del servidor se puede cambiar desde el engranaje de la pantalla de inicio de sesión. Las herramientas
 (presupuestos, metas, deudas, recurrentes, asistente, reportes, importación y seguridad) están en la pestaña **Perfil**.
 
-### Asistente con IA (Gemini gratis o Claude)
-El asistente funciona sin clave con un motor de reglas local. Para que lo respalde un modelo de lenguaje, defina **una** de estas claves
-en `app/.env` y reinicie la API:
+### Asistente e Inteligencia Artificial (vía backend hacia `chatgpt.bradezrd.com`)
+Todas las llamadas a IA se ejecutan exclusivamente desde el backend (`app/`) hacia `https://chatgpt.bradezrd.com` (nunca desde la app móvil directamente). Las cifras financieras nunca las inventa el modelo: salen de PostgreSQL y del motor determinístico de simulación, y cualquier registro exige confirmación del usuario.
 
-```bash
-# Opción gratuita: Gemini (Google AI Studio). Clave en https://aistudio.google.com/apikey
-GEMINI_API_KEY=su-clave
-GEMINI_MODEL=gemini-3.6-flash      # opcional
+Capacidades integradas:
+- **Chat con herramientas determinísticas y streaming SSE:** `POST /api/v1/assistant/messages` y `/messages/stream` (con fallback automático al motor de reglas local).
+- **Voz (STT / TTS):** `POST /api/v1/assistant/voice` y `/synthesize`.
+- **Escaneo de facturas y recibos (Visión):** `POST /api/v1/transactions/scan-receipt`.
+- **Importación inteligente:** soporte para CSV, XLSX, PDF (con fallback de extracción) e imágenes (`PNG/JPG/WEBP`), además de categorización semántica de respaldo.
+- **Diagnóstico financiero mensual:** `GET /api/v1/dashboard/insights`.
 
-# Opción de pago: Claude (Anthropic). Clave en https://console.anthropic.com
-ANTHROPIC_API_KEY=sk-ant-...
-ANTHROPIC_MODEL=claude-sonnet-5-5  # opcional
-
-LLM_PROVIDER=auto                  # auto | gemini | claude | reglas
+Variables principales en `app/.env`:
+```env
+LLM_PROVIDER=auto
+CHATGPT_REA_URL=https://chatgpt.bradezrd.com
+CHATGPT_REA_BACKEND=chatgpt
+CHATGPT_REA_MODEL=gpt-5.6-sol
 ```
-
-Con `auto` se usa Gemini si hay clave de Gemini, si no Claude, y si no el motor de reglas. El modelo solo entiende la pregunta y redacta:
-las cifras salen siempre de las consultas y del motor de simulación, y registrar un movimiento exige confirmación del usuario.
-El usuario debe aceptar el permiso del asistente en la app (se envían sus mensajes y los resúmenes de datos necesarios, nunca su contraseña).
-Si el modelo principal está saturado o sin cuota se prueba `GEMINI_FALLBACK_MODEL`, y si el proveedor falla del todo (sin conexión,
-cuota agotada) el asistente cae automáticamente al motor de reglas. La capa gratuita de Gemini tiene límites por minuto y por día; cada pregunta
-usa de 1 a 3 llamadas.
 
 ### Conectar a PostgreSQL real
 Por defecto, si no hay un PostgreSQL accesible la API usa `pg-mem`. Para forzar PostgreSQL real defina en `app/.env`

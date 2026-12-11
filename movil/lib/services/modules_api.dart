@@ -8,8 +8,10 @@ class ModulesApi {
   final ApiService _api;
   ModulesApi([ApiService? api]) : _api = api ?? ApiService();
 
-  Future<Json> _get(String path, [Map<String, dynamic>? q]) async => ((await _api.get(path, queryParams: q))['data'] ?? {}) as Json;
-  Future<Json> _post(String path, [Object? body]) async => ((await _api.post(path, body ?? {}))['data'] ?? {}) as Json;
+  Future<Json> _get(String path, [Map<String, dynamic>? q, Duration timeout = const Duration(seconds: 15)]) async =>
+      ((await _api.get(path, queryParams: q, timeout: timeout))['data'] ?? {}) as Json;
+  Future<Json> _post(String path, [Object? body, Duration timeout = const Duration(seconds: 15)]) async =>
+      ((await _api.post(path, body ?? {}, timeout: timeout))['data'] ?? {}) as Json;
   Future<Json> _put(String path, Object body) async => ((await _api.put(path, body))['data'] ?? {}) as Json;
   Future<void> _delete(String path) async {
     await _api.delete(path);
@@ -71,22 +73,39 @@ class ModulesApi {
   Future<List<Json>> compare(List<String> ids) async => _list((await _post('/simulations/compare', {'ids': ids}))['escenarios']);
 
   // ---- Asistente ---------------------------------------------------------------------------------------
+  static const _aiTimeout = Duration(seconds: 90);
+
   Future<Json> ask(String mensaje, {String? conversacionId}) =>
-      _post('/assistant/messages', {'mensaje': mensaje, 'conversacion_id': ?conversacionId});
+      _post('/assistant/messages', {'mensaje': mensaje, 'conversacion_id': ?conversacionId}, _aiTimeout);
+  Future<Json> askVoice(String audioBase64, String nombreArchivo, {String? conversacionId, String? voz, bool responderConAudio = false}) =>
+      _post(
+        '/assistant/voice',
+        {
+          'audio_base64': audioBase64,
+          'nombre_archivo': nombreArchivo,
+          'conversacion_id': ?conversacionId,
+          'voz': ?voz,
+          'responder_con_audio': responderConAudio,
+        },
+        _aiTimeout,
+      );
   Future<List<Json>> conversations() async => _list((await _get('/assistant/conversations'))['conversaciones']);
   Future<List<Json>> conversationMessages(String id) async => _list((await _get('/assistant/conversations/$id/messages'))['mensajes']);
   Future<void> deleteConversation(String id) => _delete('/assistant/conversations/$id');
   Future<void> setAiConsent(bool otorgado) => _put('/auth/consent-ai', {'otorgado': otorgado});
 
-  // ---- Reportes -------------------------------------------------------------------------------------------
+  // ---- Reportes y escaneo -----------------------------------------------------------------------------------
   Future<Json> summary(String desde, String hasta) => _get('/dashboard/summary', {'desde': desde, 'hasta': hasta});
   Future<Json> position() => _get('/dashboard/position');
   Future<Json> spending(String mes) => _get('/dashboard/spending', {'mes': mes});
   Future<List<Json>> trend({int meses = 6}) async => _list((await _get('/dashboard/trend', {'meses': meses}))['meses']);
+  Future<Json> insights({String? mes}) => _get('/dashboard/insights', mes == null ? null : {'mes': mes}, _aiTimeout);
+  Future<Json> scanReceipt(String nombreArchivo, String contenidoBase64) async =>
+      ((await _post('/transactions/scan-receipt', {'nombre_archivo': nombreArchivo, 'contenido_base64': contenidoBase64}, _aiTimeout))['escaneo'] ?? {}) as Json;
 
   // ---- Importación ------------------------------------------------------------------------------------------
   Future<List<Json>> imports() async => _list((await _get('/imports'))['importaciones']);
-  Future<Json> upload(Json data) => _post('/imports', data);
+  Future<Json> upload(Json data) => _post('/imports', data, _aiTimeout);
   Future<Json> importDetail(String id) => _get('/imports/$id');
   Future<Json> updateImportMovement(String id, String movementId, Json data) => _put('/imports/$id/movements/$movementId', data);
   Future<Json> confirmImport(String id) => _post('/imports/$id/confirm');

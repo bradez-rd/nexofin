@@ -247,6 +247,30 @@ export const AssistantMessageSchema = z.object({
   conversacion_id: z.string().uuid().optional(),
 });
 
+export const VoiceAssistantSchema = z
+  .object({
+    audio_base64: z.string().min(4).optional(),
+    nombre_archivo: z.string().min(3).max(255).optional(),
+    mime_type: z.string().max(100).optional(),
+    mensaje: z.string().min(1).max(1000).optional(),
+    conversacion_id: z.string().uuid().optional(),
+    voz: z.string().max(80).optional(),
+    responder_con_audio: z.boolean().optional().default(true),
+  })
+  .refine((d) => Boolean(d.audio_base64 || d.mensaje), {
+    message: 'Debes enviar audio_base64 o mensaje',
+  });
+
+export const SynthesizeVoiceSchema = z.object({
+  texto: z.string().min(1, 'Indica el texto a sintetizar').max(2000),
+  voz: z.string().max(80).optional(),
+});
+
+export const ScanReceiptSchema = z.object({
+  nombre_archivo: z.string().min(3).max(255),
+  contenido_base64: z.string().min(16, 'La imagen está vacía'),
+});
+
 // ============================================================================
 // DTOs de importación de estados de cuenta (RF-IMP)
 // ============================================================================

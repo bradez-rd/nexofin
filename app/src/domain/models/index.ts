@@ -70,4 +70,5 @@ export interface Transaction {
   eliminada: boolean;
   eliminada_en?: Date | null;
   creada_en: Date;
+  advertencia_duplicado?: boolean;
 }

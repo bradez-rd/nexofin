@@ -132,6 +132,7 @@ export class TransactionService {
       huella,
     });
     if (dto.tipo === 'gasto') await this.budgets.checkAfterChange(userId, categoriaId, dto.fecha);
+    if (duplicate) created.advertencia_duplicado = true;
     return created;
   }
 

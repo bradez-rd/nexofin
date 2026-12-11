@@ -12,6 +12,7 @@ import { BudgetService } from '../budgets/BudgetService.js';
 import { NotificationService } from '../notifications/NotificationService.js';
 import { AuditService } from '../audit/AuditService.js';
 import { env } from '../../config/env.js';
+import { ChatGptReaApi, createChatGptReaClient, extractJsonObject } from '../../infrastructure/ai/ChatGptReaClient.js';
 
 export const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
 const REVERT_DAYS = 30;
@@ -45,8 +46,59 @@ const ESTADOS_REVISION = ['lista_revision'];
 export class ImportService {
   constructor(
     private readonly categorization = new CategorizationService(),
-    private readonly budgets = new BudgetService()
+    private readonly budgets = new BudgetService(),
+    private readonly aiClient: ChatGptReaApi | null = createChatGptReaClient()
   ) {}
+
+  private async extractMovementsWithAi(
+    userId: string,
+    raw: { kind: 'pdf' | 'image'; lines?: string[]; image?: { buffer: Buffer; filename: string; mimeType: string } }
+  ): Promise<ParseResult | null> {
+    if (!this.aiClient) return null;
+    const u = await db.query<any>(`SELECT consentimiento_ia_en FROM usuario WHERE id = $1`, [userId]);
+    if (!u.rows[0]?.consentimiento_ia_en) return null;
+
+    const prompt = `Extrae todos los movimientos bancarios o de tarjeta visibles y responde SOLO con un JSON válido:
+{"movimientos":[{"fecha":"AAAA-MM-DD","descripcion":"texto","monto":123.45,"sentido":"entrada"|"salida"}]}
+Usa "salida" para cargos/débitos/compras/retiros y "entrada" para depósitos/créditos/abonos. El monto debe ser siempre positivo.`;
+
+    let replyText = '';
+    if (raw.kind === 'image' && raw.image) {
+      replyText = await this.aiClient.analyzeVision(raw.image.buffer, raw.image.filename, raw.image.mimeType, { prompt });
+    } else if (raw.kind === 'pdf' && raw.lines && raw.lines.length > 0) {
+      const sample = raw.lines.join('\n').slice(0, 30_000);
+      const res = await this.aiClient.chatCompletion(
+        [
+          { role: 'system', content: 'Eres un extractor determinístico de estados de cuenta bancarios. Responde solo JSON.' },
+          { role: 'user', content: `${prompt}\n\nTexto extraído del PDF:\n${sample}` },
+        ],
+        { jsonMode: true, temperature: 0.1 }
+      );
+      replyText = res.text;
+    }
+
+    const parsed = extractJsonObject<{ movimientos?: any[] }>(replyText);
+    if (!parsed || !Array.isArray(parsed.movimientos)) return null;
+
+    const out: ParseResult = { movimientos: [], errores: [] };
+    parsed.movimientos.forEach((m, idx) => {
+      const fecha = StatementParser.parseDate(m?.fecha);
+      const monto = StatementParser.parseAmount(m?.monto);
+      const descripcion = String(m?.descripcion ?? '').trim();
+      const sentido = m?.sentido === 'entrada' ? 'entrada' : m?.sentido === 'salida' ? 'salida' : null;
+      if (!fecha || monto === null || monto <= 0 || !descripcion || !sentido) {
+        out.errores.push({ fila: idx + 1, motivo: 'Movimiento incompleto extraído por IA' });
+        return;
+      }
+      out.movimientos.push({
+        fecha,
+        monto: FinancialCalculator.roundMoney(Math.abs(monto)),
+        sentido,
+        descripcion: descripcion.slice(0, 300),
+      });
+    });
+    return out;
+  }
 
   private signature(headers: unknown[]): string {
     return crypto.createHash('sha256').update(headers.map((h) => String(h ?? '').toLowerCase().trim()).join('|')).digest('hex').slice(0, 24);
@@ -99,8 +151,21 @@ export class ImportService {
 
     let parsed: ParseResult;
     let mappingToSave: { firma: string; mapeo: ColumnMapping } | null = null;
-    if (raw.kind === 'pdf') {
+    if (raw.kind === 'image') {
+      const aiParsed = await this.extractMovementsWithAi(userId, { kind: 'image', image: raw.image });
+      if (!aiParsed) {
+        return this.fail(
+          importId,
+          'Para importar capturas o imágenes de estados de cuenta debes aceptar el consentimiento IA y tener el servicio de visión disponible'
+        );
+      }
+      parsed = aiParsed;
+    } else if (raw.kind === 'pdf') {
       parsed = StatementParser.parsePdfLines(raw.lines ?? []);
+      if (parsed.movimientos.length === 0) {
+        const aiParsed = await this.extractMovementsWithAi(userId, { kind: 'pdf', lines: raw.lines });
+        if (aiParsed && aiParsed.movimientos.length > 0) parsed = aiParsed;
+      }
     } else {
       const rows = raw.rows ?? [];
       if (rows.length < 2) return this.fail(importId, 'El archivo no tiene movimientos para importar');
@@ -119,7 +184,10 @@ export class ImportService {
     }
 
     // Duplicados contra lo ya registrado y dentro del propio archivo (RF-IMP-05)
-    const existing = await db.query<any>(`SELECT huella, eliminada FROM transaccion WHERE usuario_id = $1 AND cuenta_id = $2`, [userId, data.cuenta_id]);
+    const [existing, catContext] = await Promise.all([
+      db.query<any>(`SELECT huella, eliminada FROM transaccion WHERE usuario_id = $1 AND cuenta_id = $2`, [userId, data.cuenta_id]),
+      this.categorization.preload(userId),
+    ]);
     const known = new Set(existing.rows.filter((r) => !r.eliminada && r.huella).map((r) => r.huella as string));
     const seen = new Set<string>();
 
@@ -130,7 +198,12 @@ export class ImportService {
         const huella = FinancialCalculator.generateFingerprint(data.cuenta_id, m.fecha, m.monto, m.descripcion);
         const dup = known.has(huella) || seen.has(huella);
         seen.add(huella);
-        const cls = await this.categorization.classify(userId, m.descripcion, m.sentido === 'entrada' ? 'ingreso' : 'gasto');
+        const cls = await this.categorization.classify(
+          userId,
+          m.descripcion,
+          m.sentido === 'entrada' ? 'ingreso' : 'gasto',
+          catContext
+        );
         await client.query(
           `INSERT INTO movimiento_importado
              (importacion_id, fecha, monto, sentido, descripcion, huella, duplicado_potencial, categoria_sugerida_id, confianza, decision)
@@ -301,7 +374,14 @@ export class ImportService {
       client.release();
     }
     await AuditService.log(userId, 'importacion_confirmada', 'exito', { importacion_id: id, movimientos: approved.rowCount });
-    for (const t of touched) if (t.sentido === 'salida') await this.budgets.checkAfterChange(userId, t.categoria, t.fecha);
+    const checkedBudgets = new Set<string>();
+    for (const t of touched) {
+      if (t.sentido !== 'salida') continue;
+      const key = `${t.categoria ?? ''}|${t.fecha.slice(0, 7)}`;
+      if (checkedBudgets.has(key)) continue;
+      checkedBudgets.add(key);
+      await this.budgets.checkAfterChange(userId, t.categoria, t.fecha);
+    }
     return this.get(userId, id);
   }
 

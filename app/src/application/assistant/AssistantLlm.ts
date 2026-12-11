@@ -23,8 +23,13 @@ export interface TurnResult {
 }
 
 export interface AssistantLlm {
-  readonly name: 'claude' | 'gemini';
-  runTurn(history: HistoryMessage[], userMessage: string, execute: ToolExecutor): Promise<TurnResult>;
+  readonly name: 'claude' | 'gemini' | 'chatgpt_rea';
+  runTurn(
+    history: HistoryMessage[],
+    userMessage: string,
+    execute: ToolExecutor,
+    onDelta?: (chunk: string) => void
+  ): Promise<TurnResult>;
 }
 
 export interface ToolSpec {

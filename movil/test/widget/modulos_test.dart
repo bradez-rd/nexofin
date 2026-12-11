@@ -11,6 +11,7 @@ import 'package:nexofin/screens/goals/goals_screen.dart';
 import 'package:nexofin/screens/imports/import_screen.dart';
 import 'package:nexofin/screens/notifications/notifications_screen.dart';
 import 'package:nexofin/screens/recurring/recurring_screen.dart';
+import 'package:nexofin/screens/reports/reports_screen.dart';
 import 'package:nexofin/screens/security/security_screen.dart';
 import 'package:nexofin/screens/simulator/simulator_tab.dart';
 import 'package:provider/provider.dart';
@@ -299,6 +300,74 @@ void main() {
       expect(find.text('Antes de empezar'), findsNothing);
       expect(find.text('Tu saldo disponible es RD\$ 82,000.00.'), findsOneWidget);
       expect(find.text('¿Cuánto tengo?'), findsOneWidget); // la pregunta original sigue en el chat
+    });
+
+    testWidgets('MW-15 · asistente: muestra botones de confirmación y acciones sugeridas interactivas', (tester) async {
+      bigScreen(tester);
+      api.on('POST', '/assistant/messages', {
+        'success': true,
+        'data': {
+          'conversacion_id': 'c1',
+          'respuesta': {
+            'id': 'm1',
+            'contenido': '¿Confirmas registrar RD\$ 750 en Farmacia?',
+            'tipo_contenido': null,
+            'cifras': [],
+            'fuentes': [],
+            'simulacion_id': 's9',
+            'acciones_sugeridas': ['Guardar simulación'],
+            'requiere_confirmacion': true,
+          },
+        },
+      }, status: 201);
+      api.on('POST', '/simulations/s9/save', {'success': true, 'data': {}});
+      await tester.pumpWidget(app(const AssistantScreen()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('¿Cuánto tengo?'));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirmar'), findsOneWidget);
+      expect(find.text('Cancelar'), findsOneWidget);
+      expect(find.text('Guardar simulación'), findsOneWidget);
+      await tester.tap(find.text('Guardar simulación'));
+      await tester.pumpAndSettle();
+      expect(api.callsTo('POST', '/simulations/s9/save'), hasLength(1));
+    });
+
+    testWidgets('MW-16 · reportes: solicita diagnóstico inteligente (IA) y muestra alertas y recomendaciones', (tester) async {
+      bigScreen(tester);
+      api.on('GET', '/dashboard/summary', {'success': true, 'data': {'ingresos': 50000, 'gastos': 20000, 'saldo_neto': 30000}});
+      api.on('GET', '/dashboard/position', {
+        'success': true,
+        'data': {
+          'saldo_disponible': 40000,
+          'deuda_total': 0,
+          'saldo_libre_proyectado': 30000,
+          'desglose': {
+            'proyeccion': {'ingresos_esperados': 50000, 'gastos_fijos': 10000, 'cuotas_de_deuda': 0, 'gasto_variable_estimado': 10000, 'compromiso_metas': 0},
+            'formula': 'saldo libre = saldo disponible + ingresos - gastos',
+          },
+        },
+      });
+      api.on('GET', '/dashboard/spending', {'success': true, 'data': {'categorias': []}});
+      api.on('GET', '/dashboard/trend', {'success': true, 'data': {'meses': []}});
+      api.on('GET', '/dashboard/insights', {
+        'success': true,
+        'data': {
+          'mes': '2026-12',
+          'resumen_ejecutivo': 'Tu flujo mensual es saludable.',
+          'alertas': ['Vigila gastos hormiga'],
+          'recomendaciones': ['Destina 10% a tu meta'],
+          'motor': 'chatgpt_rea',
+        },
+      });
+      await tester.pumpWidget(app(const ReportsScreen()));
+      await tester.pumpAndSettle();
+      expect(find.text('Diagnóstico inteligente (IA)'), findsOneWidget);
+      await tester.tap(find.text('Analizar mes'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tu flujo mensual es saludable.'), findsOneWidget);
+      expect(find.textContaining('Vigila gastos hormiga'), findsOneWidget);
+      expect(find.textContaining('Destina 10% a tu meta'), findsOneWidget);
     });
   });
 

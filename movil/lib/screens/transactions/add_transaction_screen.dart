@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
@@ -6,6 +8,8 @@ import '../../core/utils/date_formatter.dart';
 import '../../models/account_model.dart';
 import '../../providers/account_provider.dart';
 import '../../providers/transaction_provider.dart';
+import '../../services/modules_api.dart';
+import '../../widgets/nx_kit.dart' show toast, errText;
 
 /// Nueva transacción (P2): ingreso, gasto, transferencia o ajuste.
 class AddTransactionScreen extends StatefulWidget {
@@ -31,6 +35,7 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
   String? _categoryId;
   String _sentido = 'entrada'; // solo ajustes
   bool _saving = false;
+  bool _scanning = false;
   String? _error;
 
   @override
@@ -84,6 +89,73 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
       _categoryId = null; // las categorías cambian según el tipo
       _error = null;
     });
+  }
+
+  Future<void> _scanReceipt() async {
+    if (_scanning || _saving) return;
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    if (files.isEmpty) return;
+    final f = files.first;
+    final bytes = await f.readAsBytes();
+    if (bytes.isEmpty || !mounted) return;
+
+    setState(() {
+      _scanning = true;
+      _error = null;
+    });
+    final api = ModulesApi();
+    try {
+      final scan = await api.scanReceipt(f.name, base64Encode(bytes));
+      if (!mounted) return;
+      setState(() {
+        _type = scan['tipo'] == 'ingreso' ? 'ingreso' : 'gasto';
+        if (scan['monto'] is num) {
+          final m = (scan['monto'] as num).toDouble();
+          _montoController.text = m == m.roundToDouble() ? m.toStringAsFixed(0) : m.toStringAsFixed(2);
+        }
+        if (scan['fecha'] is String) {
+          final parsedDate = DateTime.tryParse(scan['fecha'] as String);
+          if (parsedDate != null) _selectedDate = parsedDate;
+        }
+        if (scan['descripcion'] is String && (scan['descripcion'] as String).isNotEmpty) {
+          _descripcionController.text = scan['descripcion'] as String;
+        }
+        if (scan['categoria_id'] is String) {
+          _categoryId = scan['categoria_id'] as String;
+        }
+      });
+      toast(context, 'Recibo leído con IA. Revisa los datos antes de guardar.');
+    } catch (e) {
+      final msg = errText(e);
+      if (msg.contains('consentimiento') && mounted) {
+        final accept = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Permitir análisis con IA'),
+            content: const Text('Para leer recibos con IA debes aceptar el consentimiento de uso del asistente en NexoFin.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+              ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Aceptar')),
+            ],
+          ),
+        );
+        if (accept == true && mounted) {
+          await api.setAiConsent(true);
+          if (mounted) {
+            setState(() => _scanning = false);
+            await _scanReceipt();
+          }
+          return;
+        }
+      } else if (mounted) {
+        setState(() => _error = msg);
+      }
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
   }
 
   Future<void> _submit() async {
@@ -404,6 +476,16 @@ class _AddTransactionScreenState extends State<AddTransactionScreen> {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               children: [
                 _typeTabs(),
+                if (!_isTransfer && _type != 'ajuste') ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _scanning || _saving ? null : _scanReceipt,
+                    icon: _scanning
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.document_scanner_outlined),
+                    label: Text(_scanning ? 'Analizando recibo…' : 'Escanear factura / recibo (IA)'),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 if (_error != null) ...[
                   Semantics(

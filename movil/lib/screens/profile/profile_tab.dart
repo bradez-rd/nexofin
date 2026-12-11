@@ -79,7 +79,7 @@ class ProfileTab extends StatelessWidget {
         ]),
         const SizedBox(height: 16),
         _section(context, 'Datos', [
-          _Entry(Icons.upload_file_outlined, 'Importar estado de cuenta', 'CSV, Excel o PDF', () => const ImportScreen()),
+          _Entry(Icons.upload_file_outlined, 'Importar estado de cuenta', 'CSV, Excel, PDF o imagen', () => const ImportScreen()),
           _Entry(Icons.label_outline, 'Categorías y reglas', 'Reglas automáticas y movimientos por revisar', () => const CategoriesScreen()),
           _Entry(Icons.shield_outlined, 'Seguridad y privacidad', 'Contraseña, dos pasos, mis datos', () => const SecurityScreen()),
         ]),

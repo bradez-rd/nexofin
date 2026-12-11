@@ -13,6 +13,7 @@ import { DebtService } from '../debts/DebtService.js';
 import { TransactionService } from '../transactions/TransactionService.js';
 import { env } from '../../config/env.js';
 import { AssistantLlm, HistoryMessage } from './AssistantLlm.js';
+import { ChatGptReaApi, createChatGptReaClient } from '../../infrastructure/ai/ChatGptReaClient.js';
 
 const money = (n: number) =>
   `RD$ ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -40,7 +41,7 @@ interface Reply {
   simulacion?: StoredSimulation;
   estado?: State;
   acciones?: string[];
-  motor?: 'claude' | 'gemini' | 'reglas';
+  motor?: 'claude' | 'gemini' | 'chatgpt_rea' | 'reglas';
 }
 
 export interface StoredMessage {
@@ -75,8 +76,9 @@ export class AssistantService {
     private readonly goals = new GoalService(),
     private readonly debts = new DebtService(),
     private readonly createTransaction?: TransactionService,
-    /** Proveedor de IA (Gemini o Claude); sin él el asistente responde con su motor de reglas local. */
-    private readonly llm: AssistantLlm | null = null
+    /** Proveedor de IA (ChatGPT-REA, Gemini o Claude); sin él el asistente responde con su motor de reglas local. */
+    private readonly llm: AssistantLlm | null = null,
+    private readonly voiceClient: ChatGptReaApi | null = createChatGptReaClient()
   ) {}
 
   private async assertConsent(userId: string): Promise<void> {
@@ -134,7 +136,7 @@ export class AssistantService {
 
   // ---- Envío de mensajes -----------------------------------------------------------------------------
 
-  public async send(userId: string, text: string, conversationId?: string) {
+  public async send(userId: string, text: string, conversationId?: string, onDelta?: (chunk: string) => void) {
     await this.assertConsent(userId);
     const message = text.trim();
     if (!message) throw new ValidationError('Escribe una pregunta');
@@ -152,8 +154,16 @@ export class AssistantService {
     const history = await this.messages(userId, convId);
     const lastState: State = [...history].reverse().find((m) => m.rol === 'asistente')?.detalle_calculo?.estado ?? {};
 
-    await db.query(`INSERT INTO mensaje (conversacion_id, rol, contenido) VALUES ($1,'usuario',$2)`, [convId, message]);
-    const reply = await this.reply(userId, message, lastState, history);
+    const userCreatedAt = new Date();
+    await db.query(`INSERT INTO mensaje (conversacion_id, rol, contenido, creado_en) VALUES ($1,'usuario',$2,$3)`, [
+      convId,
+      message,
+      userCreatedAt,
+    ]);
+    const reply = await this.reply(userId, message, lastState, history, onDelta);
+    if (onDelta && !this.llm) {
+      onDelta(reply.contenido);
+    }
 
     const detalle = {
       cifras: reply.cifras ?? [],
@@ -164,10 +174,11 @@ export class AssistantService {
       estado: reply.estado ?? {},
       motor: reply.motor ?? 'reglas',
     };
+    const assistantCreatedAt = new Date(Math.max(Date.now(), userCreatedAt.getTime() + 1));
     const saved = await db.query<any>(
-      `INSERT INTO mensaje (conversacion_id, simulacion_id, rol, contenido, tipo_contenido, detalle_calculo)
-       VALUES ($1,$2,'asistente',$3,$4,$5) RETURNING id, creado_en`,
-      [convId, reply.simulacion?.id ?? null, reply.contenido, reply.tipo, JSON.stringify(detalle)]
+      `INSERT INTO mensaje (conversacion_id, simulacion_id, rol, contenido, tipo_contenido, detalle_calculo, creado_en)
+       VALUES ($1,$2,'asistente',$3,$4,$5,$6) RETURNING id, creado_en`,
+      [convId, reply.simulacion?.id ?? null, reply.contenido, reply.tipo, JSON.stringify(detalle), assistantCreatedAt]
     );
     return {
       conversacion_id: convId,
@@ -185,22 +196,92 @@ export class AssistantService {
     };
   }
 
+  /**
+   * Procesa una consulta de voz: transcribe el audio con ChatGPT-REA, ejecuta el asistente
+   * determinístico de NexoFin y opcionalmente sintetiza la respuesta en MP3.
+   */
+  public async sendVoice(
+    userId: string,
+    opts: {
+      audio?: Buffer;
+      filename?: string;
+      mimeType?: string;
+      mensaje?: string;
+      conversacionId?: string;
+      voz?: string;
+      responderConAudio?: boolean;
+    }
+  ) {
+    await this.assertConsent(userId);
+    let transcript = (opts.mensaje ?? '').trim();
+    if (opts.audio && opts.audio.length > 0) {
+      if (!this.voiceClient) {
+        throw new ValidationError('El servicio de voz IA no está configurado en el servidor');
+      }
+      transcript = (await this.voiceClient.transcribeAudio(opts.audio, opts.filename ?? 'audio.webm', opts.mimeType ?? 'audio/webm')).trim();
+    }
+    if (!transcript) {
+      throw new ValidationError('No se pudo obtener texto del audio enviado');
+    }
+
+    const result = await this.send(userId, transcript, opts.conversacionId);
+    let audioBase64: string | null = null;
+    if (opts.responderConAudio !== false && this.voiceClient) {
+      try {
+        const mp3 = await this.voiceClient.synthesizeSpeech(result.respuesta.contenido, { voice: opts.voz });
+        if (mp3.length > 0) audioBase64 = mp3.toString('base64');
+      } catch (e: any) {
+        console.warn('[Asistente Voz] No se pudo sintetizar audio:', e?.message ?? e);
+      }
+    }
+    return {
+      ...result,
+      transcripcion: transcript,
+      audio_base64: audioBase64,
+      mime_type: audioBase64 ? 'audio/mpeg' : null,
+    };
+  }
+
+  public async synthesize(userId: string, texto: string, voz?: string): Promise<Buffer> {
+    await this.assertConsent(userId);
+    if (!this.voiceClient) {
+      throw new ValidationError('El servicio de voz IA no está configurado en el servidor');
+    }
+    const clean = texto.trim();
+    if (!clean) throw new ValidationError('Indica el texto a sintetizar');
+    return this.voiceClient.synthesizeSpeech(clean, { voice: voz });
+  }
+
   // ---- Lógica de respuesta ------------------------------------------------------------------------------
 
-  private async reply(userId: string, message: string, state: State, history: StoredMessage[] = []): Promise<Reply> {
+  private async reply(
+    userId: string,
+    message: string,
+    state: State,
+    history: StoredMessage[] = [],
+    onDelta?: (chunk: string) => void
+  ): Promise<Reply> {
     const parsed = AssistantEngine.parse(message);
 
     // 1) Confirmación o cancelación de una acción pendiente (RF-ASI-06)
     if (state.pending_action) {
-      if (parsed.confirmar) return this.executePending(userId, state.pending_action);
-      if (parsed.cancelar) return { contenido: 'Listo, no registré nada.', tipo: null };
+      if (parsed.confirmar) {
+        const res = await this.executePending(userId, state.pending_action);
+        if (onDelta) onDelta(res.contenido);
+        return res;
+      }
+      if (parsed.cancelar) {
+        const res: Reply = { contenido: 'Listo, no registré nada.', tipo: null };
+        if (onDelta) onDelta(res.contenido);
+        return res;
+      }
     }
 
     // 1b) Con un proveedor de IA disponible, el modelo entiende la pregunta y las herramientas calculan las cifras.
     //     Si el servicio de IA falla, se responde con el motor de reglas local.
     if (this.llm) {
       try {
-        return await this.llmReply(userId, message, history);
+        return await this.llmReply(userId, message, history, onDelta);
       } catch (e: any) {
         console.error('[Asistente] La IA no respondió, se usa el motor de reglas:', e?.message ?? e);
       }
@@ -242,7 +323,12 @@ export class AssistantService {
     return out;
   }
 
-  private async llmReply(userId: string, message: string, history: StoredMessage[]): Promise<Reply> {
+  private async llmReply(
+    userId: string,
+    message: string,
+    history: StoredMessage[],
+    onDelta?: (chunk: string) => void
+  ): Promise<Reply> {
     const figures: Figure[] = [];
     let simulation: StoredSimulation | undefined;
     let pending: State['pending_action'];
@@ -261,7 +347,10 @@ export class AssistantService {
     };
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
-    const run = await this.llm!.runTurn(this.toMessageParams(history), message, async (name, input) => {
+    const run = await this.llm!.runTurn(
+      this.toMessageParams(history),
+      message,
+      async (name, input) => {
       switch (name) {
         case 'get_balances':
           return { content: fold(await this.query(userId, 'saldo', undefined, undefined, message)) };
@@ -321,12 +410,19 @@ export class AssistantService {
         default:
           return { content: `Herramienta desconocida: ${name}`, isError: true };
       }
-    });
+    }, onDelta);
 
     let contenido = run.text || 'No pude generar una respuesta. Inténtalo de nuevo.';
     const usedSim = run.toolsUsed.some((t) => t.startsWith('simulate_'));
     if (usedSim && !/no garantiza/i.test(contenido)) contenido += `\n\n${DISCLAIMER}`;
-    const tipo: ContentType = usedSim ? 'estimacion' : run.toolsUsed.length > 0 ? 'calculo' : /\d/.test(contenido) && !run.refused ? 'educativo' : null;
+    const usedData = run.toolsUsed.some((t) => t !== 'web_search');
+    const tipo: ContentType = usedSim
+      ? 'estimacion'
+      : usedData
+        ? 'calculo'
+        : (/\d/.test(contenido) || run.toolsUsed.includes('web_search')) && !run.refused
+          ? 'educativo'
+          : null;
     return {
       contenido,
       tipo,
