@@ -11,7 +11,7 @@ RUN NODE_OPTIONS="--dns-result-order=ipv4first" \
     npm_config_fetch_retries=5 \
     npm_config_fetch_retry_mintimeout=2000 \
     npm_config_fetch_retry_maxtimeout=30000 \
-    npm ci --no-audit --no-fund
+    npm ci --include=dev --no-audit --no-fund
 
 COPY src/ ./src/
 COPY db/ ./db/
