@@ -274,11 +274,13 @@ describe('Integración ChatGPT-REA (https://chatgpt.bradezrd.com)', () => {
       );
 
     const client = new ChatGptReaHttpClient('https://chatgpt.bradezrd.com', '', 'mi-clave');
-    const r = await client.chatCompletion([{ role: 'user', content: 'hola' }], { jsonMode: true });
+    const r = await client.chatCompletion([{ role: 'user', content: 'hola' }], { jsonMode: true, temperature: 0.2 });
     expect(r.text).toContain('"action":"final"');
     expect(spy).toHaveBeenCalledTimes(3);
     expect((spy.mock.calls[1][0] as string)).toBe('https://chatgpt.bradezrd.com/api/auth/login');
     expect(((spy.mock.calls[2][1]?.headers) as Record<string, string>)['Authorization']).toBe('Bearer tok-nuevo');
+    const sentBody = JSON.parse(String(spy.mock.calls[2][1]?.body ?? '{}'));
+    expect(sentBody.temperature).toBeUndefined();
     spy.mockRestore();
   });
 });

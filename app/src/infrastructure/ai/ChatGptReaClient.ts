@@ -154,6 +154,8 @@ export class ChatGptReaHttpClient implements ChatGptReaApi {
   private completionBody(messages: ChatMessage[], stream: boolean, options: ChatCompletionOptions = {}) {
     const backend = options.backend ?? env.CHATGPT_REA_BACKEND;
     const prepared = this.normalizeMessagesForBackend(messages, backend);
+    // chatgpt-rea rechaza explícitamente `temperature` en /v1/chat/completions (HTTP 422),
+    // y el backend `codex` exige `password` en el cuerpo cuando hay clave de portal/workspace.
     return {
       model: options.model ?? env.CHATGPT_REA_MODEL,
       messages: prepared,
@@ -163,10 +165,10 @@ export class ChatGptReaHttpClient implements ChatGptReaApi {
       backend,
       ...(options.serverId || env.CHATGPT_REA_SERVER_ID ? { server_id: options.serverId || env.CHATGPT_REA_SERVER_ID } : {}),
       ...(backend === 'guest' ? { guest: true } : {}),
+      ...(backend === 'codex' && this.password ? { password: this.password } : {}),
       ...(options.jsonMode ? { response_format: { type: 'json_object' } } : {}),
       ...(options.webSearch ? { web_search: true } : {}),
       ...(options.deepResearch ? { deep_research: true } : {}),
-      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
       fallback_between_accounts: env.CHATGPT_REA_FALLBACK_ACCOUNTS,
       fallback_cloud_to_local: env.CHATGPT_REA_FALLBACK_LOCAL,
     };
